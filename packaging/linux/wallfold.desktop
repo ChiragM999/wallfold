@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Wallfold
+Comment=Browse albums and choose a wallpaper
+Exec=wallfold pick
+Icon=wallfold
+Terminal=false
+Categories=Utility;Settings;DesktopSettings;
