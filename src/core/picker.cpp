@@ -66,7 +66,8 @@ Counts prepare(const Config &config, const Collection &collection, const State &
                                {"screens", config.screens.directory}, {"noPreview", noPreview},
                                {"noScreen", noScreen}, {"albums", lists}});
     writeJson(config.picker(), {{"albums", albums}, {"current", qMax(0, collection.names.indexOf(state.album))},
-                                {"currentFile", playing},
+                                {"currentFile", playing}, {"cards", state.cards},
+                                {"slideshow", slideshowOn() ? intervalText(state.slideSeconds(config)) : ""},
                                 {"currentPreview", !playing.isEmpty() && QFileInfo::exists(preview) ? preview : ""},
                                 {"backdrop", background}, {"result", config.result()}, {"files", config.lists()},
                                 {"layout", state.layout.isUndefined() ? QJsonValue("flow") : state.layout}});

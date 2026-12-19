@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QSettings>
 #include <cstdio>
@@ -10,6 +11,16 @@ static QString xdgHome(const char *name, const QString &fallback)
 {
     const auto dir = qEnvironmentVariable(name);
     return dir.startsWith('/') ? QDir::cleanPath(dir) : QDir::homePath() + fallback;
+}
+
+// An AppImage unmounts its files when it exits, so later runs need the image itself.
+// Programs started from another AppImage inherit its APPIMAGE, so check that this one runs from it.
+QString programFile()
+{
+    const auto program = QCoreApplication::applicationFilePath();
+    const auto image = qEnvironmentVariable("APPIMAGE");
+    const auto mount = QFileInfo(qEnvironmentVariable("APPDIR")).canonicalFilePath();
+    return !image.isEmpty() && !mount.isEmpty() && program.startsWith(mount + '/') ? image : program;
 }
 
 QString Config::cachePath()
@@ -26,7 +37,7 @@ QString Config::configHome()
     return xdgHome("XDG_CONFIG_HOME", "/.config");
 }
 
-Config Config::load()
+Config Config::load(bool discover)
 {
     const auto home = QDir::homePath();
     QSettings ini(configHome() + "/wallfold/config.ini", QSettings::IniFormat);
@@ -65,6 +76,20 @@ Config Config::load()
     c.covers = output("covers", path("covers", cache + "/covers"), 960, 540, 88);
     c.backdrop = output("backdrop", c.covers.directory, 480, 270, 92);
     c.defaultFormat = ini.value("covers/format", "auto").toString();
+    c.interval = parseInterval(ini.value("slideshow/interval", "30m").toString());
+    if (!c.interval)
+        throw std::runtime_error("slideshow/interval: expected 10s to 7d, such as 30s, 5m, 2h or 1d");
+    if (ini.contains("slideshow/intervals")) {
+        // Sorted and without repeats, whether the list is quoted or not.
+        QMap<int, QString> steps;
+        for (const auto &text : ini.value("slideshow/intervals").toStringList().join(',').split(',')) {
+            const int seconds = parseInterval(text.trimmed());
+            if (!seconds)
+                throw std::runtime_error("slideshow/intervals: expected a list such as 30s, 5m, 1h (10s to 7d)");
+            steps[seconds] = intervalText(seconds);
+        }
+        c.intervals = steps.values();
+    }
     const auto backend = ini.value("setter/backend", "");
     c.backend = backend.toString().trimmed().toLower();
 #ifdef Q_OS_MACOS
@@ -98,7 +123,7 @@ Config Config::load()
         c.root = path("root", {});
         if (c.root == "/")
             throw std::runtime_error("paths/root: pick an images folder, not /");
-    } else {
+    } else if (discover) {
         c.root = discoverRoot(c);
         if (c.root.isEmpty())
             throw std::runtime_error(("no images found. Set [paths] root=/absolute/folder in "

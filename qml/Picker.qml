@@ -3,7 +3,7 @@
 // "stack" a pile where each further card peeks out from behind the one in front, "deck" a tilted
 // card pile, "diagonal" neighbours tucked up-left and down-right, "dock" big card over a thumbnail
 // row, "editorial" huge serif type with a diagonal thumbnail rail, "onescreen" album row + image carousel.
-// The choice is written as JSON to cfg.result: {album, file?, layout}; Esc writes only {layout}.
+// Esc saves picker settings without choosing an album or wallpaper.
 import QtQuick
 import QtQuick.Window
 import QtQuick.Effects
@@ -17,6 +17,10 @@ Window {
 
     property var cfg: ({ albums: [], current: 0, currentFile: "", result: "", layout: "flow" })
     property string layout: "flow"
+    property string slideshow: ""
+    property var intervals: ["5m", "15m", "30m", "1h", "1d"]
+    property string cards: "name"
+    property var shuffled: null
     property bool inAlbum: false
     property bool peek: false
     property int albumIndex: 0
@@ -34,7 +38,12 @@ Window {
         if (d) albumDir = d <= n / 2 ? 1 : -1;
         prevAlbum = albumIndex;
     }
-    onSettledChanged: if (settled && !lists) readLists(true)
+    onSettledChanged: {
+        if (settled && !lists) {
+            if (oneScreen) loadImages();
+            else readLists(true);
+        }
+    }
     // Off until the first frame is on screen: views are created before the window has its size,
     // and their Behaviors would otherwise animate cards in from the top-left corner.
     property bool settled: false
@@ -72,10 +81,12 @@ Window {
         switching = true;
         cfg = JSON.parse(req.responseText);
         albumIndex = cfg.current;
+        slideshow = cfg.slideshow || "";
+        cards = cfg.cards || "name";
         layout = layouts.indexOf(cfg.layout) >= 0 ? cfg.layout : "flow";
         syncAlbumViews();
         switching = false;
-        if (oneScreen) loadImages();
+        if (oneScreen && cards === "name") loadImages();
         root.forceActiveFocus();
     }
 
@@ -84,6 +95,8 @@ Window {
         if (finishing) return;
         finishing = true;
         choice.layout = layout;
+        choice.cards = cards;
+        if (slideshow !== (cfg.slideshow || "")) choice.slideshow = slideshow || "off";
         const req = new XMLHttpRequest();
         req.onreadystatechange = () => {
             if (req.readyState === XMLHttpRequest.DONE) Qt.quit();
@@ -102,18 +115,46 @@ Window {
         if (!async) lists = JSON.parse(req.responseText);
     }
 
-    function loadImages() {
+    function cycleSlideshow() {
+        const seconds = text => parseInt(text, 10) * ({ s: 1, m: 60, h: 3600, d: 86400 })[text.slice(-1)] || 0;
+        slideshow = intervals.find(step => seconds(step) > seconds(slideshow)) || "";
+    }
+
+    function cardFiles() {
+        const files = lists.albums[album.name] || [];
+        if (cards === "name") return files;
+        if (!shuffled) shuffled = new Map();
+        if (!shuffled.has(album.name)) {
+            const order = files.slice();
+            for (let i = order.length - 1; i > 0; --i) {
+                const j = Math.floor(Math.random() * (i + 1));
+                const item = order[i];
+                order[i] = order[j];
+                order[j] = item;
+            }
+            shuffled.set(album.name, order);
+        }
+        return shuffled.get(album.name);
+    }
+
+    function toggleCards() {
+        const file = focusedFile;
+        cards = cards === "name" ? "random" : "name";
+        if (imageMode && !albumSwap.leaving) loadImages(file);
+    }
+
+    function loadImages(focusFile) {
         if (!lists) readLists(false);
         // Match the copy key in copies.cpp, keeping the original for missing copies and the result.
         const noPreview = new Set(lists.noPreview), noScreen = new Set(lists.noScreen);
-        imageModel = (lists.albums[album.name] || []).map(r => {
+        imageModel = cardFiles().map(r => {
             const f = lists.root + "/" + r;
             const copy = Qt.md5(r).substring(0, 16) + ".jpg";
             return { file: f, badge: f === cfg.currentFile ? "showing" : "",
                      cover: noPreview.has(r) ? f : lists.previews + "/" + copy,
                      screen: noScreen.has(r) ? f : lists.screens + "/" + copy };
         });
-        placeImages(Math.max(0, imageModel.findIndex(m => m.file === cfg.currentFile)));
+        placeImages(Math.max(0, imageModel.findIndex(m => m.file === (focusFile || cfg.currentFile))));
     }
 
     // Puts both image views on `at` without animating: after a model change they start at 0, and
@@ -201,11 +242,13 @@ Window {
             else if (k === Qt.Key_Right) win.activeView.incrementCurrentIndex();
             else if (k === Qt.Key_Up && win.oneScreen) win.setAlbum(win.albumIndex - 1);
             else if (k === Qt.Key_Down && win.oneScreen) win.setAlbum(win.albumIndex + 1);
+            else if (k === Qt.Key_F5 && !event.isAutoRepeat) win.cycleSlideshow();
+            else if (k === Qt.Key_F6 && win.imageMode && !event.isAutoRepeat) win.toggleCards();
             else if (k === Qt.Key_Tab) win.cycleLayout(1);
             else if (k === Qt.Key_Backtab) win.cycleLayout(-1);
             else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
-                if (win.imageMode) win.finish({ album: win.album.name, file: win.focusedFile });
-                else win.openAlbum();
+                if (!win.imageMode) win.openAlbum();
+                else if (win.focusedFile) win.finish({ album: win.album.name, file: win.focusedFile });
             } else if (k === Qt.Key_Space) win.finish({ album: win.album.name });
             else if (k === Qt.Key_Escape || k === Qt.Key_Backspace) win.back();
             else if (k === Qt.Key_Home) win.activeView.currentIndex = 0;
@@ -466,7 +509,12 @@ Window {
 
             Text {
                 anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter; bottomMargin: 36 }
-                text: (win.oneScreen ? "↑ ↓  album      ←  →  wallpaper      Enter  set      Space  shuffle album      A–Z  jump"
+                width: Math.max(0, parent.width - 48)
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                text: "F5  slideshow: " + (win.slideshow ? "every " + win.slideshow : "Off") + "      "
+                      + (win.imageMode ? "F6  cards: " + (win.cards === "random" ? "Random" : "By name") + "      " : "")
+                      + (win.oneScreen ? "↑ ↓  album      ←  →  wallpaper      Enter  set      Space  shuffle album      A–Z  jump"
                        : win.inAlbum ? "←  →  browse      Enter  set wallpaper      Esc  back to albums"
                        : "←  →  move      Enter  open album      Space  shuffle album      A–Z  jump")
                       + "      Ctrl  peek      Tab / Shift+Tab  layout: " + win.layoutNames[win.layout]

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(wallfold VERSION 0.1.0 LANGUAGES CXX)
+project(wallfold VERSION 0.2.0 LANGUAGES CXX)
 
 option(WALLFOLD_TESTS "Build the test suite" ON)
 option(WALLFOLD_RECORDER "Build the offscreen demo recorder" OFF)
@@ -14,6 +14,7 @@ qt_standard_project_setup(REQUIRES 6.5)
 add_library(wallfold-core STATIC
     src/core/config.cpp src/core/scanner.cpp src/core/state.cpp src/core/setter.cpp
     src/core/copies.cpp src/core/covers.cpp src/core/backdrop.cpp src/core/picker.cpp
+    src/core/slideshow.cpp
 )
 target_include_directories(wallfold-core PUBLIC src)
 target_link_libraries(wallfold-core PUBLIC Qt6::Gui PRIVATE Qt6::Concurrent)

@@ -21,6 +21,7 @@ struct Output {
 };
 
 QString copyName(const QString &relative);
+QString programFile();
 
 struct Config {
     QString root;
@@ -29,8 +30,10 @@ struct Config {
     QString defaultFormat = "auto";
     QString backend, command;
     QMap<QString, QString> formats;
+    int interval = 1800; // seconds
+    QStringList intervals{"5m", "15m", "30m", "1h", "1d"}; // F5 steps, shortest first
 
-    static Config load();
+    static Config load(bool discover = true);
     static QString configHome();
     static QString cachePath();
     QString formatFor(const QString &album) const;
@@ -64,13 +67,27 @@ QString fileUri(const QString &path);
 QString detectBackend(const Runner &run);
 std::unique_ptr<Setter> makeSetter(const Config &config, Runner run = {});
 
+int parseInterval(const QString &text);
+QString intervalText(int seconds);
+int periodSeconds(int seconds);
+bool slideDue(qint64 changed, qint64 now, int seconds);
+QString slideshowService(QString program);
+QString slideshowTimer(int seconds);
+QString slideshowPlist(const QString &program, int seconds);
+bool slideshowOn();
+void setSlideshow(const Config &config, int seconds, Runner run = {});
+
 struct State {
     QString album = All;
     QStringList order;
     int pos = -1;
     QJsonValue layout = QJsonValue::Undefined;
+    qint64 changed = 0;
+    int interval = 0;
+    QString cards = "name";
 
     static State load(const QString &path);
+    int slideSeconds(const Config &config) const { return interval ? interval : config.interval; }
     void save(const QString &path) const;
     QString playing() const;
     void step(const Collection &collection, int delta, Setter &setter);

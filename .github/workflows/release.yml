@@ -1,0 +1,125 @@
+name: Release builds
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and upload to
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  QT_VERSION: 6.12.1
+  TAG: ${{ inputs.tag || github.event.release.tag_name }}
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.sha }}
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl-dev libegl-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libwayland-client0 libwayland-cursor0 libwayland-egl1 \
+            libfontconfig1 libdbus-1-3 file
+          pip install aqtinstall
+          aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -m qtshadertools qtimageformats -O "$HOME/Qt"
+          echo "QT_ROOT=$HOME/Qt/$QT_VERSION/gcc_64" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT" -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build
+          DESTDIR="$PWD/AppDir" cmake --install build
+      - name: Package AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          QML_SOURCES_PATHS: ${{ github.workspace }}/qml
+          EXTRA_PLATFORM_PLUGINS: libqwayland.so
+        run: |
+          export QMAKE="$QT_ROOT/bin/qmake" LD_LIBRARY_PATH="$QT_ROOT/lib"
+          base=https://github.com/linuxdeploy
+          curl -fsSLo linuxdeploy "$base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
+          curl -fsSLo linuxdeploy-plugin-qt "$base/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage"
+          chmod +x linuxdeploy linuxdeploy-plugin-qt
+          version=$(sed -nE 's/^project\(wallfold VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          export LDAI_OUTPUT="Wallfold-$version-x86_64.AppImage"
+          ls "$QT_ROOT/plugins"
+          # The Qt plugin deploys the Wayland platform but not its EGL integration or the XCB GL ones.
+          extra=()
+          for dir in wayland-graphics-integration-client wayland-shell-integration wayland-decoration-client xcbglintegrations; do
+            [ -d "$QT_ROOT/plugins/$dir" ] || continue
+            mkdir -p "AppDir/usr/plugins/$dir"
+            cp "$QT_ROOT/plugins/$dir"/*.so "AppDir/usr/plugins/$dir/"
+            extra+=(--deploy-deps-only="AppDir/usr/plugins/$dir")
+          done
+          ./linuxdeploy --appdir AppDir --plugin qt --output appimage "${extra[@]}" \
+            -d AppDir/usr/share/applications/wallfold.desktop \
+            -i AppDir/usr/share/icons/hicolor/256x256/apps/wallfold.png
+          echo "ASSET=$LDAI_OUTPUT" >> "$GITHUB_ENV"
+      - name: Smoke test
+        run: |
+          chmod +x "$ASSET"
+          ./"$ASSET" --appimage-extract >/dev/null
+          find squashfs-root/usr/plugins squashfs-root/usr/qml -maxdepth 2 | sort
+          if ldd squashfs-root/usr/bin/wallfold squashfs-root/usr/plugins/*/*.so | grep 'not found'; then exit 1; fi
+          APPIMAGE_EXTRACT_AND_RUN=1 ./"$ASSET" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: ${{ env.ASSET }}
+      - name: Upload to release
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$ASSET" --clobber -R "$GITHUB_REPOSITORY"
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.sha }}
+      - name: Install Qt
+        run: |
+          brew install ninja
+          pip3 install --break-system-packages aqtinstall
+          aqt install-qt mac desktop "$QT_VERSION" clang_64 -m qtshadertools qtimageformats -O "$HOME/Qt"
+          echo "QT_ROOT=$HOME/Qt/$QT_VERSION/macos" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$QT_ROOT" \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+          cmake --build build
+      - name: Package app
+        run: |
+          "$QT_ROOT/bin/macdeployqt" build/wallfold.app -qmldir=qml -verbose=1
+          # Qt's SQL drivers link to database libraries that are not bundled. Nothing here uses them.
+          rm -rf build/wallfold.app/Contents/PlugIns/sqldrivers
+          codesign --force --deep --sign - build/wallfold.app
+          codesign --verify --deep --strict build/wallfold.app
+          version=$(sed -nE 's/^project\(wallfold VERSION ([0-9.]+).*/\1/p' CMakeLists.txt)
+          asset="Wallfold-$version-macOS-universal.zip"
+          ditto -c -k --keepParent build/wallfold.app "$asset"
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+      - name: Smoke test
+        run: |
+          app=build/wallfold.app/Contents
+          lipo -archs "$app/MacOS/wallfold"
+          if otool -L "$app/MacOS/wallfold" "$app"/PlugIns/*/*.dylib | grep -E '/Users/|/opt/homebrew|/usr/local'; then exit 1; fi
+          "$app/MacOS/wallfold" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: ${{ env.ASSET }}
+      - name: Upload to release
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$ASSET" --clobber -R "$GITHUB_REPOSITORY"

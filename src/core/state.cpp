@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core.h"
+#include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -32,13 +33,15 @@ State State::load(const QString &path)
 {
     const auto obj = readJson(path);
     return {obj["album"].toString(All), obj["order"].toVariant().toStringList(),
-            obj["pos"].toInt(-1), obj["layout"]};
+            obj["pos"].toInt(-1), obj["layout"], obj["changed"].toInteger(),
+            parseInterval(obj["interval"].toString()), obj["cards"] == "random" ? "random" : "name"};
 }
 
 void State::save(const QString &path) const
 {
     writeJson(path, {{"album", album}, {"order", QJsonArray::fromStringList(order)},
-                     {"pos", pos}, {"layout", layout}});
+                     {"pos", pos}, {"layout", layout}, {"changed", changed},
+                     {"interval", intervalText(interval)}, {"cards", cards}});
 }
 
 QString State::playing() const
@@ -84,12 +87,15 @@ void State::step(const Collection &collection, int delta, Setter &setter)
     if (file.isEmpty())
         throw std::runtime_error("shuffle position out of range");
     setter.apply(file);
+    changed = QDateTime::currentMSecsSinceEpoch();
 }
 
 void State::choose(const Collection &collection, const QJsonObject &choice, Setter &setter)
 {
     if (choice.contains("layout"))
         layout = choice["layout"];
+    if (choice["cards"] == "name" || choice["cards"] == "random")
+        cards = choice["cards"].toString();
     if (!choice.contains("album"))
         return;
     const auto name = choice["album"].toString();
@@ -111,6 +117,7 @@ void State::choose(const Collection &collection, const QJsonObject &choice, Sett
     order.prepend(chosen);
     pos = 0;
     setter.apply(chosen);
+    changed = QDateTime::currentMSecsSinceEpoch();
 }
 
 } // namespace wallfold

@@ -15,6 +15,27 @@ A wallpaper picker for Linux and macOS: browse albums as cover flow, stack, deck
 
 Tested on **KDE Plasma 6 (Wayland)**. Other Linux desktops and macOS have setters too, but they are untested for now. Reports and fixes are welcome.
 
+## Download
+
+Get the latest build from [Releases](https://github.com/ChiragM999/wallfold/releases/latest). Qt is included, so nothing else needs installing.
+
+**Linux (x86_64)**: `Wallfold-<version>-x86_64.AppImage` needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 or newer).
+
+```sh
+chmod +x Wallfold-*-x86_64.AppImage
+./Wallfold-*-x86_64.AppImage pick
+```
+
+Use the AppImage's full path in place of `wallfold` in the commands below. If it says FUSE is missing, install `libfuse2` (`fuse2` on Arch) or add `--appimage-extract-and-run`.
+
+**macOS (Apple Silicon and Intel)**: unzip `Wallfold-<version>-macOS-universal.zip` and move `wallfold.app` to Applications. The app isn't signed by Apple, so macOS blocks the first launch. Allow it once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/wallfold.app
+```
+
+Or try to open it, then choose System Settings → Privacy & Security → Open Anyway. For shortcuts and the CLI, the command is `/Applications/wallfold.app/Contents/MacOS/wallfold`.
+
 ## Build and install
 
 Use Qt **6.9 or later**, CMake 3.21 or later and a C++17 compiler. Install the packages for your system. Run the Linux package commands as root.
@@ -89,6 +110,8 @@ Covers appear automatically. Smaller copies are made in the background. Run `wal
 | A–Z | Jump to the next matching album in the album view or One screen |
 | Up / Down | Change albums in One screen |
 | Home / End | First or last card |
+| F5 | Change the slideshow: 5m, 15m, 30m, 1h, 1d or off ([use your own steps](#slideshow)) |
+| F6 | Show an album's pictures by name or shuffled |
 | Esc / Backspace | Back to albums, then exit. In One screen, exit directly. |
 
 Scroll to browse. Click a card to focus it, then click again to open or set it.
@@ -104,6 +127,31 @@ Bind `wallfold pick` to a free key combination. If your desktop can't find Wallf
 | sway | Add `bindsym $mod+Shift+w exec wallfold pick` to `~/.config/sway/config` and reload. |
 | [Hyprland](https://wiki.hypr.land/configuring/core/binds/) | In Lua use `hl.bind("SUPER + SHIFT + W", hl.dsp.exec_cmd("wallfold pick"))`. In hyprlang use `bind = SUPER SHIFT, W, exec, wallfold pick`. |
 | [macOS](https://support.apple.com/en-gb/guide/shortcuts-mac/apd163eb9f95/mac) | In Shortcuts, create a Run Shell Script action with `"$HOME/.local/bin/wallfold" pick`. Open Details and choose Add Keyboard Shortcut. Turn on Shortcuts → Settings → Advanced → Allow Running Scripts first. |
+
+## Slideshow
+
+Press F5 in the picker, or use the command line:
+
+```sh
+wallfold slideshow on 30m
+wallfold slideshow off
+```
+
+Any interval from `10s` to `7d` works, such as `30s`, `5m`, `2h` or `1d`. It steps through the current album's shuffle, like `wallfold next`. Picking a wallpaper yourself restarts the wait.
+
+To choose the steps F5 goes through, list them in the config:
+
+```ini
+[slideshow]
+intervals=30s, 1m, 10m, 1h
+```
+
+Wallfold doesn't stay running. A systemd user timer (Linux) or a launchd agent (macOS) starts it at least every 10 minutes to see if a change is due (every 30 seconds for `30s`). So changes can come a little early or late.
+
+- Linux needs a systemd user session. Without one, run `wallfold next` from your own scheduler.
+- If you move Wallfold or update to a differently named AppImage, run `wallfold slideshow on` again.
+- The AppImage needs FUSE for this. `--appimage-extract-and-run` isn't passed to the timer.
+- Run `wallfold slideshow off` before uninstalling.
 
 ## Config
 
@@ -133,6 +181,8 @@ Use absolute paths or start with `~/`. Double-quote paths containing commas. Lin
 | | `format` | `auto` picks a stable style per album |
 | `[backdrop]` | `width`, `height`, `quality` | 480, 270, 92. Stored with covers. |
 | `[formats]` | Album name, including `All` | Inherit the cover format |
+| `[slideshow]` | `interval` | `30m`. Used until you choose another interval. |
+| | `intervals` | `5m, 15m, 30m, 1h, 1d`. The steps F5 goes through. |
 | `[setter]` | `backend` | Empty for automatic detection. Or one of `kde`, `gnome`, `cinnamon`, `mate`, `xfce`, `sway`, `hyprpaper`, `hyprpaper-legacy`, `awww`, `swww`, `lxqt`, `lxde`, `feh`, `portal`, `macos`. |
 | | `command` | Empty. On Linux, overrides the backend. |
 
@@ -154,6 +204,8 @@ command=feh --no-fehbg --bg-fill {path}
 | `wallfold pick` or `wallfold album` | Open the picker |
 | `wallfold album "Album name"` | Start a new shuffle in that album |
 | `wallfold next` / `wallfold prev` | Advance the shuffle or go back in history |
+| `wallfold slideshow` | Show whether the slideshow is on |
+| `wallfold slideshow on [interval]` / `off` | Start or stop it |
 | `wallfold index` | Make missing copies and refresh the picker before returning |
 | `wallfold prepare` | Refresh the picker and start missing copies in the background |
 | `wallfold -h` / `wallfold --help` / `wallfold --version` | Print usage or version |

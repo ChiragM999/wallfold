@@ -89,12 +89,14 @@ static void trimPlugins()
 }
 #endif
 
-static bool loadPicker(QGuiApplication &app, QQmlApplicationEngine &engine, bool applyChoice)
+static bool loadPicker(QGuiApplication &app, QQmlApplicationEngine &engine, const Config *config)
 {
+    if (config)
+        engine.setInitialProperties({{"intervals", config->intervals}});
     engine.load(QUrl(QStringLiteral("qrc:/qt/qml/Wallfold/Picker.qml")));
     if (engine.rootObjects().isEmpty())
         return false;
-    if (applyChoice) {
+    if (config) {
         // Quit events can close top-level windows. End only the event loop until apply finishes.
         QObject::disconnect(&engine, &QQmlEngine::quit, &app, nullptr);
         // The fade can ask to quit twice; only the first ends the loop, later ones are ignored.
@@ -147,7 +149,7 @@ static int runPicker(int &argc, char **argv, const Config *config)
     stage("app");
     QQmlApplicationEngine engine;
     if (!config || (QFileInfo(config->picker()).size() && QFileInfo(config->lists()).size())) {
-        if (!loadPicker(app, engine, config != nullptr))
+        if (!loadPicker(app, engine, config))
             return 1;
         const int result = app.exec();
         if (result || !config)
@@ -183,7 +185,7 @@ static int runPicker(int &argc, char **argv, const Config *config)
             if (!ready.result().isEmpty()) {
                 std::fprintf(stderr, "wallfold: %s\n", qPrintable(ready.result()));
                 app.exit(1);
-            } else if (!loadPicker(app, engine, true)) {
+            } else if (!loadPicker(app, engine, config)) {
                 app.exit(1);
             } else {
                 loading->hide();
@@ -219,6 +221,9 @@ int main(int argc, char **argv)
   album [name]  Shuffle an album, or open the picker without a name
   index         Create missing image copies and refresh the picker
   prepare       Refresh the picker and start missing copies in the background
+  slideshow     Show slideshow status
+  slideshow on [interval]  Start or restart (10s to 7d, e.g. 30s, 5m or 1d)
+  slideshow off Stop automatic changes
   -h, --help    Show this help
   --version     Show the version
 )", stdout);
@@ -230,7 +235,9 @@ int main(int argc, char **argv)
     }
     stage("main");
 #ifdef Q_OS_LINUX
-    trimPlugins();
+    // Background runs have no window, and must not replace the plugin cache under an open picker.
+    if (command != "--slide" && command != "--copies")
+        trimPlugins();
 #endif
     try {
         if (QFileInfo(QString::fromLocal8Bit(argv[0])).fileName() == "wallfold-picker")
@@ -241,13 +248,22 @@ int main(int argc, char **argv)
         // Finder launches the bundle without a subcommand.
         pick = pick || argc == 1;
 #endif
-        if ((!pick && command != "index" && command != "prepare" && command != "next"
+        const bool slideshow = command == "slideshow";
+        if (slideshow && argc > 2) {
+            const QByteArray action(argv[2]);
+            const bool interval = argc == 4 && parseInterval(QString::fromLocal8Bit(argv[3]));
+            if (!(action == "off" && argc == 3) && !(action == "on" && (argc == 3 || interval))) {
+                std::fputs("Usage: wallfold slideshow [on [interval] | off] (10s to 7d)\n", stderr);
+                return 2;
+            }
+        }
+        if ((!pick && !slideshow && command != "--slide" && command != "index" && command != "prepare" && command != "next"
              && command != "prev" && command != "picked" && command != "--copies")
-            || (argc > 2 && command != "album")) {
-            std::fputs("Usage: wallfold next | prev | album [name] | index | prepare | pick | --help\n", stderr);
+            || (argc > 2 && command != "album" && !slideshow)) {
+            std::fputs("Usage: wallfold next | prev | album [name] | index | prepare | pick | slideshow | --help\n", stderr);
             return 2;
         }
-        const auto config = Config::load();
+        const auto config = Config::load(!slideshow && command != "--slide");
         if (pick) {
             QDir().mkpath(config.covers.directory);
             QFile result(config.result());

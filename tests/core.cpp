@@ -58,16 +58,19 @@ private slots:
         if (option == "--version") {
             QCOMPARE(output, QByteArray("wallfold " WALLFOLD_VERSION "\n"));
         } else {
-            for (const auto *word : {"Usage: wallfold", "next", "prev", "album [name]", "pick", "index", "prepare"})
+            for (const auto *word : {"Usage: wallfold", "next", "prev", "album [name]", "pick", "index", "prepare", "slideshow"})
                 QVERIFY(output.contains(word));
             QVERIFY(!output.contains("picked"));
             QVERIFY(!output.contains("--copies"));
+            QVERIFY(!output.contains("--slide"));
         }
     }
 
     void invalidCommand()
     {
-        for (const QStringList &args : QList<QStringList>{{"unknown"}, {"-V"}, {"index", "--bad"}
+        for (const QStringList &args : QList<QStringList>{{"unknown"}, {"-V"}, {"index", "--bad"},
+                                                         {"slideshow", "bad"}, {"slideshow", "on", "8d"},
+                                                         {"slideshow", "off", "5m"}, {"--slide", "extra"}
 #ifndef Q_OS_MACOS
                                                          , {}
 #endif
@@ -444,6 +447,227 @@ command=\"/opt/It's here/set\" {path}
     }
 #endif
 
+    void intervals()
+    {
+        for (const auto *text : {"", "m", "0m", "0d", "-1h", "1", "+1m", "1M", " 1h", "1m ",
+                                 "1.5h", "9s", "1h30m", "8d", "169h", "10081m", "9999999999999m"})
+            QCOMPARE(parseInterval(text), 0);
+        QCOMPARE(parseInterval("10s"), 10);
+        QCOMPARE(parseInterval("1m"), 60);
+        QCOMPARE(parseInterval("45m"), 2700);
+        QCOMPARE(parseInterval("2h"), 7200);
+        QCOMPARE(parseInterval("7d"), 604800);
+        QCOMPARE(intervalText(90), "90s");
+        QCOMPARE(intervalText(3600), "1h");
+        QCOMPARE(intervalText(86400), "1d");
+        for (int i = 10; i <= 10080; ++i)
+            QCOMPARE(parseInterval(intervalText(i)), i);
+
+        write(iniPath(), "[paths]\nroot=~/images\n");
+        State state;
+        QCOMPARE(state.slideSeconds(Config::load()), 1800);
+        QCOMPARE(Config::load().intervals, QStringList({"5m", "15m", "30m", "1h", "1d"}));
+        write(iniPath(), "[paths]\nroot=~/images\n[slideshow]\ninterval=2h\n");
+        QCOMPARE(state.slideSeconds(Config::load()), 7200);
+        state.interval = 15;
+        QCOMPARE(state.slideSeconds(Config::load()), 15);
+        write(iniPath(), "[paths]\nroot=~/images\n[slideshow]\ninterval=169h\n");
+        try {
+            Config::load();
+            QFAIL("expected invalid slideshow interval");
+        } catch (const std::runtime_error &error) {
+            QVERIFY(QString::fromUtf8(error.what()).contains("slideshow/interval"));
+        }
+        for (const QByteArray list : {"10m, 30s,60s,1m", "\"10m, 30s,60s,1m\""}) {
+            write(iniPath(), "[paths]\nroot=~/images\n[slideshow]\nintervals=" + list + "\n");
+            QCOMPARE(Config::load().intervals, QStringList({"30s", "1m", "10m"}));
+        }
+        for (const QByteArray list : {"", "5m,", "5m, 5s"}) {
+            write(iniPath(), "[paths]\nroot=~/images\n[slideshow]\nintervals=" + list + "\n");
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, Config::load());
+        }
+    }
+
+    void due()
+    {
+        for (int seconds : {10, 30, 45, 60, 90})
+            QCOMPARE(periodSeconds(seconds), seconds);
+        QCOMPARE(periodSeconds(120), 60);
+        QCOMPARE(periodSeconds(300), 60);
+        QCOMPARE(periodSeconds(1800), 300);
+        QCOMPARE(periodSeconds(7 * 86400), 600);
+        const qint64 now = 1700000000000;
+        QVERIFY(!slideDue(now, now, 1800));
+        QVERIFY(!slideDue(now - 1649999, now, 1800));
+        QVERIFY(slideDue(now - 1650000, now, 1800));
+        QVERIFY(slideDue(now - 1800000, now, 1800));
+        QVERIFY(slideDue(now - 86400000, now, 1800));
+        QVERIFY(slideDue(now + 1, now, 1800));
+        QVERIFY(!slideDue(now - 14999, now, 30));
+        QVERIFY(slideDue(now - 15000, now, 30));
+    }
+
+    void schedulerText()
+    {
+        const QString path = "/a b/10% \"x\" \\$HOME & <file>";
+        const auto service = slideshowService(path);
+        QVERIFY(service.contains("ExecStart=:/usr/bin/env -- \"/a b/10%% \\\"x\\\" \\\\\\x24HOME & <file>\" --slide"));
+        QVERIFY(slideshowService("/path 10%/wallfold").contains("ExecStart=\"/path 10%%/wallfold\" --slide"));
+        QVERIFY(slideshowService("/a=b/wallfold").contains("ExecStart=\"/a=b/wallfold\" --slide"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, slideshowService("/a=b/it's/wallfold"));
+        const auto timer = slideshowTimer(1800);
+        QVERIFY(timer.contains("OnActiveSec=60s\n"));
+        QVERIFY(timer.contains("OnUnitActiveSec=300s\n"));
+        QVERIFY(timer.contains("AccuracySec=30s\n"));
+        QVERIFY(timer.contains("WantedBy=timers.target\n"));
+        const auto quick = slideshowTimer(30);
+        QVERIFY(quick.contains("OnActiveSec=30s\nOnUnitActiveSec=30s\nAccuracySec=5s\n"));
+        const auto plist = slideshowPlist(path, 1800);
+        QVERIFY(plist.contains("<string>/a b/10% &quot;x&quot; \\$HOME &amp; &lt;file&gt;</string>"));
+        QVERIFY(plist.contains("<string>--slide</string>"));
+        QVERIFY(plist.contains("<key>StartInterval</key><integer>300</integer>"));
+        QVERIFY(plist.contains("<key>RunAtLoad</key><true/>"));
+    }
+
+    void programFile_data()
+    {
+        QTest::addColumn<QString>("mount");
+        QTest::addColumn<bool>("image");
+        const auto dir = QCoreApplication::applicationDirPath();
+        QTest::newRow("own AppImage") << dir << true;
+        QTest::newRow("another AppImage") << home.path() << false;
+        QTest::newRow("unmounted") << home.filePath("gone") << false;
+        QTest::newRow("no mount") << QString() << false;
+    }
+
+    void programFile()
+    {
+        QFETCH(QString, mount);
+        QFETCH(bool, image);
+        const auto reset = qScopeGuard([] { qunsetenv("APPIMAGE"); qunsetenv("APPDIR"); });
+        qputenv("APPIMAGE", "/opt/some.AppImage");
+        qputenv("APPDIR", mount.toUtf8());
+        QCOMPARE(wallfold::programFile(), image ? "/opt/some.AppImage" : QCoreApplication::applicationFilePath());
+    }
+
+    void scheduler()
+    {
+        Config config;
+        config.backend = "sway";
+        QList<QStringList> calls;
+#ifdef Q_OS_MACOS
+        const auto path = home.filePath("Library/LaunchAgents/io.github.ChiragM999.wallfold.slideshow.plist");
+        const Runner run = [&](const QStringList &args) {
+            calls << args;
+            return RunResult{0, {}};
+        };
+        setSlideshow(config, 1800, run);
+        QVERIFY(slideshowOn());
+        QCOMPARE(calls.first().mid(0, 2), QStringList({"launchctl", "bootstrap"}));
+        QCOMPARE(calls.first().last(), path);
+        QCOMPARE(QProcess::execute("plutil", {"-lint", path}), 0);
+        setSlideshow(config, 0, run);
+        QCOMPARE(calls.last().mid(0, 2), QStringList({"launchctl", "bootout"}));
+        QVERIFY(!QFile::exists(path));
+#else
+        const auto dir = Config::configHome() + "/systemd/user/";
+        const QString timer = "wallfold-slideshow.timer";
+        const auto link = dir + "timers.target.wants/" + timer;
+        const auto service = dir + "wallfold-slideshow.service";
+        const Runner unavailable = [](const QStringList &) { return RunResult{-1, {}, "not found"}; };
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, setSlideshow(config, 1800, unavailable));
+        QVERIFY(!QFile::exists(dir));
+        const Runner run = [&](const QStringList &args) {
+            calls << args;
+            if (args[2] == "enable" && !QFileInfo(link).isSymLink()) {
+                if (!QDir().mkpath(QFileInfo(link).path()) || !QFile::link(dir + timer, link))
+                    return RunResult{1, {}, "could not create test link"};
+            } else if (args[2] == "disable" && !QFile::remove(link)) {
+                return RunResult{1, {}, "could not remove test link"};
+            }
+            return RunResult{0, "SWAYSOCK=/socket\n"};
+        };
+        const QList<QStringList> start{{"systemctl", "--user", "show-environment"},
+                                       {"systemctl", "--user", "daemon-reload"},
+                                       {"systemctl", "--user", "enable", timer},
+                                       {"systemctl", "--user", "restart", timer}};
+        for (int seconds : {1800, 30}) {
+            calls.clear();
+            setSlideshow(config, seconds, run);
+            QCOMPARE(calls, start);
+            QVERIFY(slideshowOn());
+            QVERIFY(QFile::exists(service));
+            QFile unit(dir + timer);
+            QVERIFY(unit.open(QIODevice::ReadOnly));
+            QCOMPARE(unit.readAll(), slideshowTimer(seconds).toUtf8());
+        }
+        calls.clear();
+        setSlideshow(config, 0, run);
+        QCOMPARE(calls, QList<QStringList>({{"systemctl", "--user", "disable", "--now", timer},
+                                           {"systemctl", "--user", "daemon-reload"}}));
+        QVERIFY(!QFile::exists(service));
+        QVERIFY(!QFile::exists(dir + timer));
+        const Runner failedRestart = [&](const QStringList &args) {
+            if (args[2] == "restart")
+                return RunResult{1, {}, "timer failed"};
+            return run(args);
+        };
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, setSlideshow(config, 300, failedRestart));
+        QVERIFY(!slideshowOn());
+        setSlideshow(config, 0, run);
+
+        const auto restore = qScopeGuard([old = qgetenv("XDG_CURRENT_DESKTOP"), auth = qgetenv("XAUTHORITY")] {
+            qputenv("XDG_CURRENT_DESKTOP", old);
+            qputenv("XAUTHORITY", auth);
+        });
+        qputenv("XDG_CURRENT_DESKTOP", "XFCE");
+        qputenv("XAUTHORITY", "/auth");
+        config.backend.clear();
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("--systemd XDG_CURRENT_DESKTOP DISPLAY XAUTHORITY$"));
+        setSlideshow(config, 300, run);
+        setSlideshow(config, 0, run);
+#endif
+        QVERIFY(!slideshowOn());
+        calls.clear();
+        setSlideshow(config, 0, run);
+        QVERIFY(calls.isEmpty());
+    }
+
+    void slideshowState()
+    {
+        const auto path = home.filePath("state/old.json");
+        write(path, R"({"album":"Sky","order":["a","b"],"pos":0,"layout":"deck"})");
+        auto state = State::load(path);
+        QCOMPARE(state.changed, 0);
+        QCOMPARE(state.interval, 0);
+        QCOMPARE(state.cards, "name");
+        FakeSetter setter;
+        state.step(collection, 1, setter);
+        QCOMPARE(state.playing(), "b");
+        QVERIFY(state.changed > 0);
+        state.changed = 1;
+        state.interval = 45;
+        state.choose(collection, {{"cards", "random"}, {"layout", "strip"}}, setter);
+        QCOMPARE(state.changed, 1);
+        state.save(path);
+        state = State::load(path);
+        QCOMPARE(state.interval, 45);
+        QCOMPARE(state.cards, "random");
+        QCOMPARE(state.changed, 1);
+        const QJsonObject choice{{"album", "Sky"}, {"file", "a"}};
+        struct Failure : Setter {
+            void apply(const QString &) override { throw std::runtime_error("failed"); }
+        } failure;
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, state.step(collection, 1, failure));
+        QCOMPARE(state.changed, 1);
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, state.choose(collection, choice, failure));
+        QCOMPARE(state.changed, 1);
+        state.choose(collection, choice, setter);
+        QVERIFY(state.changed > 1);
+        state.save(path);
+        QCOMPARE(State::load(path).changed, state.changed);
+    }
+
     void steps()
     {
         FakeSetter setter;
@@ -529,7 +753,7 @@ command=\"/opt/It's here/set\" {path}
         QCOMPARE(setter.applied, QStringList({"b"}));
         const auto path = home.filePath("state/wallfold/state.json");
         state.save(path);
-        QCOMPARE(readJson(path).keys(), QStringList({"album", "layout", "order", "pos"}));
+        QCOMPARE(readJson(path).keys(), QStringList({"album", "cards", "changed", "interval", "layout", "order", "pos"}));
         const auto loaded = State::load(path);
         QCOMPARE(loaded.order, state.order);
         QCOMPARE(loaded.album, "Sky");
@@ -629,8 +853,10 @@ command=\"/opt/It's here/set\" {path}
         const auto data = scan(config);
         prepare(config, data, {});
         auto picker = readJson(config.picker());
-        QCOMPARE(picker.keys(), QStringList({"albums", "backdrop", "current", "currentFile",
-                                            "currentPreview", "files", "layout", "result"}));
+        QCOMPARE(picker.keys(), QStringList({"albums", "backdrop", "cards", "current", "currentFile",
+                                            "currentPreview", "files", "layout", "result", "slideshow"}));
+        QCOMPARE(picker["slideshow"].toString(), "");
+        QCOMPARE(picker["cards"].toString(), "name");
         QCOMPARE(picker["layout"].toString(), "flow");
         QCOMPARE(picker["files"].toString(), config.lists());
         QCOMPARE(picker["result"].toString(), config.result());
@@ -643,7 +869,15 @@ command=\"/opt/It's here/set\" {path}
         QCOMPARE(lists["noScreen"].toArray(), files);
 
         makeCopies(config, data.albums.value(All));
-        prepare(config, data, {"Sky", {path}, 0, "deck"});
+#ifdef Q_OS_MACOS
+        write(home.filePath("Library/LaunchAgents/io.github.ChiragM999.wallfold.slideshow.plist"));
+#else
+        const auto dir = Config::configHome() + "/systemd/user/";
+        QVERIFY(QDir().mkpath(dir + "timers.target.wants"));
+        write(dir + "wallfold-slideshow.timer");
+        QVERIFY(QFile::link(dir + "wallfold-slideshow.timer", dir + "timers.target.wants/wallfold-slideshow.timer"));
+#endif
+        prepare(config, data, {"Sky", {path}, 0, "deck", 0, 2700, "random"});
         picker = readJson(config.picker());
         const auto sky = picker["albums"].toArray().at(1).toObject();
         QCOMPARE(sky.keys(), QStringList({"badge", "count", "cover", "name"}));
@@ -651,6 +885,8 @@ command=\"/opt/It's here/set\" {path}
         QCOMPARE(sky["count"].toInt(), 1);
         QCOMPARE(picker["current"].toInt(), 1);
         QCOMPARE(picker["layout"].toString(), "deck");
+        QCOMPARE(picker["cards"].toString(), "random");
+        QCOMPARE(picker["slideshow"].toString(), "45m");
         QCOMPARE(picker["currentFile"].toString(), path);
         QCOMPARE(picker["currentPreview"].toString(), config.previews.directory + "/" + copyName("Sky/a.png"));
         QCOMPARE(QImage(picker["backdrop"].toString()).size(), QSize(480, 270));
