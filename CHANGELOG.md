@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 Tag albums: build albums from a tag file instead of folders, so one picture can
 sit in several albums. Set `source=tags` under `[albums]` and describe the

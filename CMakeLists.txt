@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(wallfold VERSION 0.2.0 LANGUAGES CXX)
+project(wallfold VERSION 0.3.0 LANGUAGES CXX)
 
 option(WALLFOLD_TESTS "Build the test suite" ON)
 option(WALLFOLD_RECORDER "Build the offscreen demo recorder" OFF)
