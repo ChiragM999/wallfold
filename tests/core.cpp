@@ -122,6 +122,8 @@ private slots:
         write(iniPath(), "[paths]\nroot=\"~/Forest, Fog\"\n");
         const auto c = Config::load();
         QCOMPARE(c.root, home.filePath("Forest, Fog"));
+        QCOMPARE(c.albumSource, "folders");
+        QCOMPARE(c.tags, c.root + "/wallfold-tags.json");
 #ifdef Q_OS_MACOS
         const auto cache = home.filePath("Library/Caches/wallfold");
         QCOMPARE(c.state, home.filePath("Library/Application Support/wallfold/state.json"));
@@ -271,6 +273,108 @@ command=\"/opt/It's here/set\" {path}
         QCOMPARE(data.albums.value("Deep"), deep);
         QCOMPARE(data.albums.value(All), deep + zoo + QStringList({dir.filePath("root.jpg")}));
         QVERIFY(!data.albums.contains("Empty"));
+    }
+
+    void tagConfig()
+    {
+        write(iniPath(), "[paths]\nroot=~/images\ntags=\"~/Tags, 1/../list.json\"\n[albums]\nsource=tags\n");
+        const auto c = Config::load();
+        QCOMPARE(c.albumSource, "tags");
+        QCOMPARE(c.tags, home.filePath("list.json"));
+        write(iniPath(), "[paths]\nroot=~/images\ntags=relative.json\n[albums]\nsource=tags\n");
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, Config::load());
+        // Folder mode never reads the tag file, so a bad unused path must not break it.
+        write(iniPath(), "[paths]\nroot=~/images\ntags=relative.json\n[albums]\nsource=folders\n");
+        QCOMPARE(Config::load().tags, home.filePath("images/wallfold-tags.json"));
+        write(iniPath(), "[paths]\nroot=~/images\n[albums]\nsource=typo\n");
+        try {
+            Config::load();
+            QFAIL("expected config failure");
+        } catch (const std::runtime_error &error) {
+            QVERIFY(QString::fromUtf8(error.what()).contains("albums/source: expected folders or tags"));
+        }
+    }
+
+    void tagAlbums()
+    {
+        write(iniPath(), "[paths]\nroot=~/tagged\ntags=~/tags.json\n[albums]\nsource=tags\n");
+        const auto c = Config::load();
+        const QStringList sky{c.root + "/A/sky.jpg", c.root + "/B/deep/sky.jpg"};
+        const auto moon = c.root + "/moon.png";
+        const auto city = c.root + "/A/city.jpg";
+        const auto lake = c.root + "/lake.png";
+        const QStringList files{city, sky[0], sky[1], c.root + "/empty.png", lake, moon, c.root + "/unknown.jpg"};
+        for (const auto &file : files)
+            write(file);
+        write(c.tags, R"({
+            "version": 1,
+            "collections": [
+                {"name":"Stars", "all":["night","blue"]},
+                {"name":"Empty", "all":["Night"]},
+                {"name":"Blue", "any":["blue","purple"]},
+                {"name":"Rural", "all":["night"], "any":["blue","purple"], "none":["town","city"]},
+                {"name":"Outside", "none":["city"]},
+                {"name":"Nothing", "any":[]},
+                {"name":"All", "all":["blue"]},
+                {"name":"Stars", "all":["city"]}
+            ],
+            "images": {
+                "sky.jpg":["night","blue"],
+                "lake.png":["night"],
+                "moon.png":["purple"],
+                "city.jpg":["night","purple","city"],
+                "empty.png":[]
+            }
+        })");
+        const auto data = scan(c);
+        QCOMPARE(data.names, QStringList({All, "Stars", "Blue", "Rural", "Outside"}));
+        QCOMPARE(data.albums.size(), data.names.size());
+        QCOMPARE(data.albums.value(All), files);
+        QCOMPARE(data.albums.value("Stars"), sky);
+        QCOMPARE(data.albums.value("Blue"), QStringList{city} + sky + QStringList{moon});
+        QCOMPARE(data.albums.value("Rural"), sky);
+        // Untagged and unknown pictures have no "city" tag, so an exclude-only rule keeps them.
+        QCOMPARE(data.albums.value("Outside"),
+                 sky + QStringList({c.root + "/empty.png", lake, moon, c.root + "/unknown.jpg"}));
+
+        write(iniPath(), "[paths]\nroot=~/tagged\ntags=~/tags.json\n[albums]\nsource=folders\n");
+        const auto folders = scan(Config::load());
+        QCOMPARE(folders.names, QStringList({All, "A", "B"}));
+        QCOMPARE(folders.albums.value(All), files);
+        QCOMPARE(folders.albums.value("A"), QStringList({city, sky[0]}));
+        QCOMPARE(folders.albums.value("B"), QStringList{sky[1]});
+
+        FakeSetter setter;
+        State state{"Stars", sky, 0};
+        state.step(folders, 1, setter);
+        QCOMPARE(state.album, All);
+        QVERIFY(files.contains(state.playing()));
+    }
+
+    void tagFallback()
+    {
+        write(iniPath(), "[paths]\nroot=~/fallback\n[albums]\nsource=tags\n");
+        const auto c = Config::load();
+        QVERIFY(QDir().mkpath(c.root + "/Sky"));
+        QImage image(80, 60, QImage::Format_RGB32);
+        image.fill(Qt::blue);
+        QVERIFY(image.save(c.root + "/Sky/a.png"));
+        for (const auto *json : {"", "{", R"({"version":2,"collections":[],"images":{}})",
+                                 R"({"version":1,"collections":[{"name":"A","all":"bad"}],"images":{}})"}) {
+            if (*json)
+                write(c.tags, json);
+            QProcess process;
+            process.start(WALLFOLD_BINARY, {"index"});
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            const auto warning = process.readAllStandardError();
+            QCOMPARE(warning.count('\n'), 1);
+            QVERIFY(warning.contains("using folders"));
+            const auto albums = readJson(c.lists())["albums"].toObject();
+            QCOMPARE(albums.keys(), QStringList({All, "Sky"}));
+            QCOMPARE(albums["Sky"].toArray(), QJsonArray{"Sky/a.png"});
+            QCOMPARE(albums[All], albums["Sky"]);
+        }
     }
 
     void uri()
@@ -818,6 +922,62 @@ command=\"/opt/It's here/set\" {path}
             QVERIFY(!QFile::exists(dir + "/legacy.jpg"));
             QVERIFY(QFile::exists(dir + "/keep.png"));
         }
+    }
+
+    void distinctCovers()
+    {
+        write(iniPath(), "[paths]\nroot=~/covers\n[covers]\nformat=collage\n");
+        const auto config = Config::load();
+        QVERIFY(QDir().mkpath(config.root));
+        QVERIFY(QDir().mkpath(config.covers.directory));
+        const QList<QColor> colors{Qt::red, Qt::green, Qt::blue, Qt::cyan, Qt::magenta, Qt::yellow};
+        QStringList pool;
+        for (int i = 0; i < colors.size(); ++i) {
+            QImage image(64, 36, QImage::Format_RGB32);
+            image.fill(colors[i]);
+            pool.append(config.root + "/" + QString::number(i) + ".png");
+            QVERIFY(image.save(pool.last()));
+        }
+        // Collage tiles: one large on the left, two stacked on the right.
+        const auto tiles = [&](const QString &path) {
+            const QImage card(path);
+            const auto sx = card.width() / 960., sy = card.height() / 540.;
+            QList<QColor> out;
+            for (const QPoint p : {QPoint(318, 270), QPoint(800, 134), QPoint(800, 406)})
+                out.append(card.pixelColor(int(p.x() * sx), int(p.y() * sy)));
+            return out;
+        };
+        const auto index = [&](const QColor &c) {
+            for (int i = 0; i < colors.size(); ++i)
+                if (qAbs(c.red() - colors[i].red()) < 40 && qAbs(c.green() - colors[i].green()) < 40
+                    && qAbs(c.blue() - colors[i].blue()) < 40)
+                    return i;
+            return -1;
+        };
+
+        QSet<QString> unreadable, shown;
+        QSet<int> first, second;
+        for (const auto &c : tiles(cover(config, "One", pool, unreadable, shown)))
+            first.insert(index(c));
+        for (const auto &c : tiles(cover(config, "Two", pool, unreadable, shown)))
+            second.insert(index(c));
+        QCOMPARE(first.size(), 3);
+        QCOMPARE(second.size(), 3);
+        QVERIFY(!first.contains(-1) && !second.contains(-1));
+        QVERIFY(!first.intersects(second));
+        // Out of fresh pictures: the third cover reuses earlier ones instead of leaving tiles blank.
+        for (const auto &c : tiles(cover(config, "Three", pool, unreadable, shown)))
+            QVERIFY(index(c) >= 0);
+
+        // A broken file is skipped and replaced, not cached as a blank tile.
+        const auto broken = config.root + "/broken.jpg";
+        write(broken);
+        QSet<QString> fresh;
+        const auto path = cover(config, "Broken", QStringList{broken} + pool.mid(0, 3), unreadable = {}, fresh);
+        QVERIFY(unreadable.contains(broken));
+        QVERIFY(!fresh.contains(broken));
+        for (const auto &c : tiles(path))
+            QVERIFY(index(c) >= 0);
     }
 
     void unreadableTile()

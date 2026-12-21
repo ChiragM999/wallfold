@@ -173,8 +173,10 @@ Use absolute paths or start with `~/`. Double-quote paths containing commas. Lin
 | Section | Keys | Defaults |
 | --- | --- | --- |
 | `[paths]` | `root` | Discovered on first run |
+| | `tags` | `<root>/wallfold-tags.json` |
 | | `state` | `~/.local/state/wallfold/state.json` |
 | | `previews`, `screens`, `covers` | Same-named folders inside `~/.cache/wallfold` |
+| `[albums]` | `source` | `folders` or switch to `tags` |
 | `[previews]` | `width`, `height`, `quality` | 1024, 576, 85 |
 | `[screens]` | `width`, `height`, `quality` | 1920, 1080, 90 |
 | `[covers]` | `width`, `height`, `quality` | 960, 540, 88 |
@@ -196,6 +198,30 @@ A custom setter runs directly, without a shell. Include `{path}` in an argument.
 [setter]
 command=feh --no-fehbg --bg-fill {path}
 ```
+
+### Tag albums
+
+To group pictures across folders, set `source=tags` under `[albums]`. Save this example as `wallfold-tags.json` in your wallpaper folder, or set `tags` under `[paths]` to a different file.
+
+```json
+{
+  "version": 1,
+  "collections": [
+    {"name": "Night skies", "all": ["night", "sky"], "none": ["city"]},
+    {"name": "Cool colors", "any": ["blue", "purple"]}
+  ],
+  "images": {
+    "stars.jpg": ["night", "sky", "blue"],
+    "lake.png": ["purple"]
+  }
+}
+```
+
+Use the exact file name including the extension. Files with the same name share tags across folders. Tags are case-sensitive. A picture must have every tag in `all`, at least one in `any` and no tags in `none`. Omit rules you don't need; an empty `any` list matches nothing.
+
+**All** still includes every picture, even untagged ones. Nonempty collections follow in file order. Use unique names and reserve `All`. If the file is missing or invalid, Wallfold warns and uses folders.
+
+Run `wallfold index` after editing the file or switching modes to refresh the picker.
 
 ## CLI
 

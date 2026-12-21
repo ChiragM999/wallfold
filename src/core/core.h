@@ -25,6 +25,8 @@ QString programFile();
 
 struct Config {
     QString root;
+    QString tags;
+    QString albumSource = "folders";
     QString state;
     Output previews, screens, covers, backdrop;
     QString defaultFormat = "auto";
@@ -104,7 +106,8 @@ struct Counts {
 };
 
 Counts makeCopies(const Config &config, const QStringList &files);
-QString cover(const Config &config, const QString &name, const QStringList &pool, QSet<QString> &unreadable);
+QString cover(const Config &config, const QString &name, const QStringList &pool, QSet<QString> &unreadable,
+              QSet<QString> &shown);
 QString backdrop(const Config &config, const QString &playing);
 Counts prepare(const Config &config, const Collection &collection, const State &state,
                QSet<QString> unreadable = {});

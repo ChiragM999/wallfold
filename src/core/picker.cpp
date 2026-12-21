@@ -44,6 +44,7 @@ Counts prepare(const Config &config, const Collection &collection, const State &
     QJsonObject lists;
     QJsonArray albums;
     QStringList all;
+    QSet<QString> shown;
     const QDir root(config.root);
     for (const auto &name : collection.names) {
         const auto pool = collection.albums.value(name);
@@ -54,7 +55,7 @@ Counts prepare(const Config &config, const Collection &collection, const State &
             all = relative;
         lists.insert(name, QJsonArray::fromStringList(relative));
         albums.append(QJsonObject{{"name", name}, {"count", pool.size()},
-                                  {"cover", cover(config, name, pool, unreadable)},
+                                  {"cover", cover(config, name, pool, unreadable, shown)},
                                   {"badge", name == state.album ? "playing" : ""}});
     }
     const auto noPreview = missing(config, config.previews, all);

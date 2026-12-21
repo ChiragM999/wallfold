@@ -70,6 +70,9 @@ Config Config::load(bool discover)
     const auto stateHome = xdgHome("XDG_STATE_HOME", "/.local/state");
 #endif
     Config c;
+    c.albumSource = ini.value("albums/source", "folders").toString();
+    if (c.albumSource != "folders" && c.albumSource != "tags")
+        throw std::runtime_error("albums/source: expected folders or tags");
     c.state = path("state", stateHome + "/wallfold/state.json");
     c.previews = output("previews", path("previews", cache + "/previews"), 1024, 576, 85);
     c.screens = output("screens", path("screens", cache + "/screens"), 1920, 1080, 90);
@@ -133,6 +136,11 @@ Config Config::load(bool discover)
         if (ini.status() != QSettings::NoError)
             throw std::runtime_error(("cannot save root in " + ini.fileName()).toStdString());
         std::fprintf(stderr, "wallfold: using %s\n", qPrintable(c.root));
+    }
+    if (!c.root.isEmpty() || ini.contains("paths/tags")) {
+        const auto fallback = c.root + "/wallfold-tags.json";
+        // Folder mode never reads the tag file, so an unused bad path must not stop it (0.2.0 ignored the key).
+        c.tags = c.albumSource == "tags" ? path("tags", fallback) : fallback;
     }
     ini.beginGroup("formats");
     for (const auto &album : ini.childKeys())
